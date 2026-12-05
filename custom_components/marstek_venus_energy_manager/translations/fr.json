@@ -910,6 +910,12 @@
       "active_batteries": {
         "name": "Batteries Actives"
       },
+      "system_battery_cell_power": {
+        "name": "Puissance de cellule batterie du système"
+      },
+      "system_solar_power": {
+        "name": "Puissance Solaire Totale"
+      },
       "system_daily_solar_energy": {
         "name": "Production Solaire Quotidienne"
       },
@@ -926,7 +932,7 @@
           "collecting_data": "Collecte de données"
         }
       },
-      "system_home_consumption": {
+      "home_consumption": {
         "name": "Consommation Domestique"
       },
       "system_daily_grid_import_energy": {
@@ -1182,6 +1188,9 @@
       "cloud_status": {
         "name": "État Cloud"
       },
+      "balancing_mode": {
+        "name": "Mode d'Équilibrage"
+      },
       "charge_hysteresis": {
         "name": "Hystérésis de Charge"
       }
@@ -1312,6 +1321,12 @@
       "reset_device": {
         "name": "Réinitialiser l'Appareil"
       }
+    }
+  },
+  "issues": {
+    "discontinued_use_omnibattery": {
+      "title": "Cette intégration est abandonnée — migrez vers Omnibattery",
+      "description": "**Marstek Venus Energy Manager n'est plus maintenue.** Elle continuera de fonctionner, mais ne recevra plus de nouvelles fonctionnalités, de corrections de bugs ni de support.\n\nLe développement se poursuit dans **[Omnibattery]({omnibattery_url})**, qui remplace cette intégration et où sont publiées toutes les nouveautés et corrections.\n\nVotre configuration actuelle a été sauvegardée et Omnibattery la restaure automatiquement : vous pouvez supprimer cette intégration et installer Omnibattery sans tout reconfigurer."
     }
   }
 }

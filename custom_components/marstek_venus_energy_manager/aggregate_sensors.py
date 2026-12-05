@@ -11,7 +11,7 @@ import logging
 
 _LOGGER = logging.getLogger(__name__)
 
-from .const import DOMAIN, ALARM_BIT_DESCRIPTIONS, FAULT_BIT_DESCRIPTIONS, DEBUG_POLL_SENSOR_VALUES, CONF_HOUSEHOLD_CONSUMPTION_SENSOR, CONF_SOLAR_PRODUCTION_SENSOR, pd_profile_from_params, should_use_household_sensor
+from .const import DOMAIN, ALARM_BIT_DESCRIPTIONS, FAULT_BIT_DESCRIPTIONS, DEBUG_POLL_SENSOR_VALUES, CONF_SOLAR_PRODUCTION_SENSOR, CONF_METER_INVERTED, pd_profile_from_params
 from .coordinator import MarstekVenusDataUpdateCoordinator
 
 
@@ -81,7 +81,7 @@ AGGREGATE_SENSOR_DEFINITIONS = [
         "precision": 2,
     },
     {
-        "key": "system_home_consumption",
+        "key": "home_consumption",
         "name": "Home Consumption",
         "unit": "W",
         "device_class": SensorDeviceClass.POWER,
@@ -90,6 +90,21 @@ AGGREGATE_SENSOR_DEFINITIONS = [
         "precision": 0,
     },
 ]
+
+
+# Signed net cell power across all batteries (+charge / -discharge), added only
+# for systems with DC-coupled PV (vA/vD). Mirrors the dashboard's per-battery
+# cell-power formula so the SOC card's Charge/Discharge blocks can link to a value
+# that matches what they display, instead of the AC-only system_charge_power (#347).
+SYSTEM_BATTERY_CELL_POWER_DEFINITION = {
+    "key": "system_battery_cell_power",
+    "name": "System Battery Cell Power",
+    "unit": "W",
+    "device_class": SensorDeviceClass.POWER,
+    "state_class": SensorStateClass.MEASUREMENT,
+    "icon": "mdi:home-battery",
+    "precision": 0,
+}
 
 
 class DailyGridAtMinSocSensor(SensorEntity):
@@ -105,6 +120,7 @@ class DailyGridAtMinSocSensor(SensorEntity):
 
         self._attr_has_entity_name = True
         self._attr_unique_id = "marstek_venus_system_daily_grid_at_min_soc_energy"
+        self.entity_id = f"sensor.{self._attr_unique_id}"
         self._attr_translation_key = "system_daily_grid_at_min_soc_energy"
         self._attr_native_unit_of_measurement = "kWh"
         self._attr_device_class = SensorDeviceClass.ENERGY
@@ -158,6 +174,7 @@ class PdControlQualitySensor(SensorEntity):
 
         self._attr_has_entity_name = True
         self._attr_unique_id = "marstek_venus_system_pd_control_quality"
+        self.entity_id = f"sensor.{self._attr_unique_id}"
         self._attr_translation_key = "system_pd_control_quality"
         self._attr_device_class = SensorDeviceClass.ENUM
         self._attr_options = list(self._STATES)
@@ -227,6 +244,7 @@ class MarstekVenusAggregateSensor(SensorEntity):
         self._attr_has_entity_name = True
         self._attr_translation_key = definition["key"]
         self._attr_unique_id = f"marstek_venus_system_{definition['key']}"
+        self.entity_id = f"sensor.{self._attr_unique_id}"
         self._attr_device_class = definition.get("device_class")
         self._attr_state_class = definition.get("state_class")
         self._attr_native_unit_of_measurement = definition.get("unit")
@@ -239,6 +257,11 @@ class MarstekVenusAggregateSensor(SensorEntity):
     
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from any coordinator."""
+        # The listener is registered in __init__, so it also fires for a
+        # disabled entity (never added to hass). Writing state then raises
+        # RuntimeError and breaks the coordinator's listener-notify loop.
+        if self.hass is None:
+            return
         self.async_write_ha_state()
 
     @property
@@ -260,10 +283,47 @@ class MarstekVenusAggregateSensor(SensorEntity):
             return self._calculate_daily_charging_energy()
         elif key == "system_daily_discharging_energy":
             return self._calculate_daily_discharging_energy()
-        elif key == "system_home_consumption":
+        elif key == "home_consumption":
             return self._calculate_home_consumption()
+        elif key == "system_battery_cell_power":
+            return self._calculate_battery_cell_power()
 
         return None
+
+    def _calculate_battery_cell_power(self) -> float | None:
+        """Signed net cell power across all batteries (+charge / -discharge).
+
+        Mirrors the dashboard's per-battery cell-power formula exactly, so the SOC
+        card's Charge/Discharge blocks link to a value that matches what they show:
+        ``-ac_power - ac_offgrid_power + sum(MPPT)``. ac_power is preferred over the
+        unreliable battery_power register; drivers without ac_power (no MPPT, so this
+        sensor isn't created for them) fall back to their signed battery_power.
+        """
+        total = 0.0
+        has_data = False
+        for coordinator in self.coordinators:
+            # Disconnected units keep stale ac_power/MPPT (merged dict, never expired).
+            if not (coordinator.is_available and coordinator.data):
+                continue
+            data = coordinator.data
+            ac = data.get("ac_power")
+            if ac is not None:
+                mppt = 0.0
+                for mk in ("mppt1_power", "mppt2_power", "mppt3_power", "mppt4_power"):
+                    value = data.get(mk)
+                    if value is not None:
+                        mppt += value
+                aco = data.get("ac_offgrid_power") or 0.0
+                total += -ac - aco + mppt
+                has_data = True
+            else:
+                battery_power = data.get("battery_power")
+                if battery_power is not None:
+                    total += battery_power
+                    has_data = True
+        if not has_data:
+            return None
+        return round(total, self.definition.get("precision", 0))
 
     def _calculate_system_soc(self) -> float | None:
         """Calculate capacity-weighted SOC across all batteries."""
@@ -298,7 +358,8 @@ class MarstekVenusAggregateSensor(SensorEntity):
         has_data = False
 
         for coordinator in self.coordinators:
-            if coordinator.data:
+            # Disconnected units keep a stale ac_power (merged dict, never expired).
+            if coordinator.is_available and coordinator.data:
                 power = coordinator.data.get("ac_power")
                 if power is not None:
                     # Only count negative values (charging)
@@ -321,7 +382,8 @@ class MarstekVenusAggregateSensor(SensorEntity):
         ac_powers = []  # For debug logging
 
         for coordinator in self.coordinators:
-            if coordinator.data:
+            # Disconnected units keep a stale ac_power (merged dict, never expired).
+            if coordinator.is_available and coordinator.data:
                 power = coordinator.data.get("ac_power")
                 if power is not None:
                     ac_powers.append(f"{coordinator.name}={power}W")
@@ -431,27 +493,27 @@ class MarstekVenusAggregateSensor(SensorEntity):
     def _calculate_home_consumption(self) -> float | None:
         """Calculate instantaneous household consumption (W).
 
-        Prefers the user's configured household sensor. Otherwise derives it from
-        the energy balance at the AC bus:
+        Derived from the energy balance at the AC bus:
             home = grid + sum(ac_power) + external_solar
         DC-coupled PV (MPPT) does not appear here: it is already netted into each
         battery's ac_power at the inverter. Mirrors the panel's flow derivation.
         """
         data = self.entry.data
 
-        if should_use_household_sensor(data):
-            home_eid = data.get(CONF_HOUSEHOLD_CONSUMPTION_SENSOR)
-            w = self._read_power_w(home_eid)
-            return None if w is None else round(w)
-
         grid_eid = data.get("consumption_sensor")
         grid_w = self._read_power_w(grid_eid) if grid_eid else None
         if grid_w is None:
             return None
+        if data.get(CONF_METER_INVERTED, False):
+            grid_w = -grid_w
 
         total = grid_w
         for coordinator in self.coordinators:
-            if coordinator.data:
+            # Skip a disconnected battery: its ac_power stays frozen at the last
+            # poll (coordinator.data is merged, never expired), so a unit that
+            # dropped mid-discharge would keep adding a phantom contribution while
+            # the grid meter already shows its load — double-counting it here.
+            if coordinator.is_available and coordinator.data:
                 ac = coordinator.data.get("ac_power")
                 if ac is not None:
                     total += ac
@@ -502,11 +564,16 @@ class SystemAlarmSensor(SensorEntity):
     def __init__(self, coordinators: list[MarstekVenusDataUpdateCoordinator]) -> None:
         """Initialize the system alarm sensor."""
         self.coordinators = coordinators
+        self.entity_id = f"sensor.{self._attr_unique_id}"
 
         for coordinator in coordinators:
             coordinator.async_add_listener(self._handle_coordinator_update)
 
     def _handle_coordinator_update(self) -> None:
+        # See MarstekVenusAggregateSensor: guard the disabled-entity case where
+        # hass is None to avoid breaking the coordinator listener-notify loop.
+        if self.hass is None:
+            return
         self.async_write_ha_state()
 
     @staticmethod

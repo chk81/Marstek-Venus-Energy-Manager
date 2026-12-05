@@ -23,7 +23,7 @@ from .const import (
     DEFAULT_HOURLY_BALANCE_MAX_OFFSET_W,
     DEFAULT_HOURLY_BALANCE_DEADBAND_WH,
     DEFAULT_HOURLY_BALANCE_HYSTERESIS_W,
-    _HOURLY_BALANCE_RAMP_IN_MIN,
+    HOURLY_BALANCE_RAMP_IN_MIN,
     EXTERNAL_NET_BALANCE_CANDIDATES,
 )
 
@@ -145,6 +145,12 @@ class HourlyBalanceManager:
 
     def _push_sensors(self) -> None:
         for sensor in self._sensors:
+            # Disabled entities are never added to the state machine, so hass
+            # stays None and async_write_ha_state() raises RuntimeError. That
+            # exception would propagate out of the control cycle and stall the
+            # PD loop, so skip any sensor that isn't attached.
+            if sensor.hass is None:
+                continue
             sensor.async_write_ha_state()
 
     def clear_offset(self, reset_sampling: bool = True) -> None:
@@ -410,9 +416,9 @@ class HourlyBalanceManager:
                 needed_avg_w = deficit_wh / (remaining_min / 60.0)
                 offset_w = needed_avg_w  # positive = shift target towards import
 
-                # Ramp-in: attenuate during the first _HOURLY_BALANCE_RAMP_IN_MIN minutes
-                if elapsed_min < _HOURLY_BALANCE_RAMP_IN_MIN:
-                    offset_w *= elapsed_min / _HOURLY_BALANCE_RAMP_IN_MIN
+                # Ramp-in: attenuate during the first HOURLY_BALANCE_RAMP_IN_MIN minutes
+                if elapsed_min < HOURLY_BALANCE_RAMP_IN_MIN:
+                    offset_w *= elapsed_min / HOURLY_BALANCE_RAMP_IN_MIN
 
                 # Saturation
                 max_offset_w = self._config_entry.data.get(
